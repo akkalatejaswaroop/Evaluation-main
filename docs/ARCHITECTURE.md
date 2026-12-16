@@ -22,7 +22,7 @@
 | --- | --- |
 | User | name, email, passwordHash, avatarUrl, about, lastSeenAt |
 | Chat | participants[2], pairKey (unique "idA:idB", so a pair has one chat), lastActivityAt |
-| Message | chat, sender, content (max 4000), attachments[], type (`text`), status (`sent` / `delivered` / `read`) |
+| Message | chat, sender, content (max 4000), attachments[], reactions[{ user, emoji }] (one per person), type (`text`), status (`sent` / `delivered` / `read`) |
 
 ## Sending a message
 
@@ -55,6 +55,7 @@ Client → server
 | `newMessage` | `{ chatId, message, _id }` + ack `{ ok, error? }` | text only; attachments go through REST |
 | `message_delivered` | `{ chatId, messageIds }` | |
 | `messages_read` | `{ chatId, messageIds }` | |
+| `reactToMessage` | `{ chatId, messageId, emoji }` + ack `{ ok, reactions? }` | one reaction per person: the same emoji again removes it, another replaces it |
 | `typing` / `stopTyping` | `{ chatId }` | |
 
 Server → client
@@ -64,6 +65,7 @@ Server → client
 | `messageSent` | message DTO | the sender's apps |
 | `newMessageReceived` | message DTO | the receiver's apps |
 | `messages_status` | `{ chatId, messageIds, status }` | the sender's apps |
+| `reactionUpdated` | `{ chatId, messageId, reactions: [{ user, emoji }] }` | both people (and every open app of each) |
 | `typing` / `stopTyping` | `{ chatId, senderId }` | the other person |
 | `isOnline` | `{ userId, online }` | people who share a chat with that user |
 | `onlineUsers` | `[userId]` | the socket that just connected |
@@ -94,4 +96,5 @@ All routes except register/login need `Authorization: Bearer <token>`. Sockets s
 
 - New message kinds: `Message.type` enum, `messageDto.js`, `MessageBubble.tsx`.
 - Anything that changes a message after sending (edit, delete, react): a new socket event to the other person, plus REST/socket handler that checks the sender and the chat.
+- Reactions are a small array inside the message (`reactions`, one entry per person): `setReaction` in `services/messageService.js` changes it and emits `reactionUpdated`, `client/src/components/MessageBubble.tsx` shows the chips.
 - The inbox preview: `listChats` in `chat.controller.js` and `applyMessage` in `useChatInbox.ts`.
