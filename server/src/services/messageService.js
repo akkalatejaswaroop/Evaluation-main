@@ -4,6 +4,7 @@ const Message = require('../models/message.model');
 const { toMessageDto } = require('../utils/messageDto');
 const { emitToUser, isOnline } = require('../socket/realtime');
 const { otherParticipant } = require('../utils/chatAccess');
+const { isReactionEmoji } = require('../utils/reactions');
 
 const STATUS_RANK = { sent: 0, delivered: 1, read: 2 };
 
@@ -57,4 +58,41 @@ const advanceStatus = async ({ chatId, receiverId, messageIds, status }) => {
 	return rows.map((r) => String(r._id));
 };
 
-module.exports = { createMessage, advanceStatus, isOnline };
+/**
+ * Adds, changes or removes one person's reaction to a message in `chat`.
+ * One reaction per person: the same emoji again removes it, a different emoji replaces it.
+ * The write only lands if the stored reactions are still the ones that were read (compare and set), so two people
+ * reacting at the same moment cannot overwrite each other and one person cannot end up with two reactions.
+ * Tells both people live; returns `{ chatId, messageId, reactions }`, or null when the message is not in the chat.
+ */
+const setReaction = async ({ chat, messageId, userId, emoji }) => {
+	if (!isReactionEmoji(emoji)) throw new Error('Unknown reaction');
+	if (!mongoose.isValidObjectId(messageId)) return null;
+	const me = String(userId);
+
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const message = await Message.findOne({ _id: messageId, chat: chat._id }, { reactions: 1 }).lean();
+		if (!message) return null;
+
+		const before = message.reactions || [];
+		const mine = before.find((r) => String(r.user) === me);
+		const others = before.filter((r) => String(r.user) !== me);
+		const after = mine && mine.emoji === emoji ? others : [...others, { user: userId, emoji }];
+
+		const updated = await Message.findOneAndUpdate({ _id: message._id, reactions: before }, { $set: { reactions: after } }, { new: true, projection: { reactions: 1 } }).lean();
+		if (!updated) continue; // someone else reacted to the same message in between: read it again and retry
+
+		const result = {
+			chatId: String(chat._id),
+			messageId: String(message._id),
+			reactions: (updated.reactions || []).map((r) => ({ user: String(r.user), emoji: r.emoji })),
+		};
+		// Both people, because the reaction shows on my other open apps too
+		emitToUser(userId, 'reactionUpdated', result);
+		emitToUser(otherParticipant(chat, userId), 'reactionUpdated', result);
+		return result;
+	}
+	throw new Error('Could not save the reaction, please try again');
+};
+
+module.exports = { createMessage, advanceStatus, setReaction, isOnline };

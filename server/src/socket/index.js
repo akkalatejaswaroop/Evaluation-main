@@ -5,7 +5,8 @@ const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, setReaction } = require('../services/messageService');
+const { isReactionEmoji } = require('../utils/reactions');
 
 const MAX_LENGTH = 4000;
 
@@ -19,10 +20,12 @@ const partnerIdsOf = async (userId) => {
  *   newMessage { chatId, message, _id }     send a text message; `_id` is made up by the sender's app
  *   message_delivered { chatId, messageIds }  my app has these messages
  *   messages_read { chatId, messageIds }      I'm looking at these messages
+ *   reactToMessage { chatId, messageId, emoji }  add, change or remove my reaction to a message (ack: { ok, reactions })
  *   typing { chatId } / stopTyping { chatId }
  * Socket events (server -> client)
  *   messageSent, newMessageReceived           a message (to the sender's apps / the receiver's apps)
  *   messages_status { chatId, messageIds, status }   ticks changed (to the sender's apps)
+ *   reactionUpdated { chatId, messageId, reactions }  a message's reactions changed (to both people)
  *   typing / stopTyping { chatId, senderId }
  *   isOnline { userId, online }, onlineUsers [ids]
  */
@@ -77,6 +80,22 @@ const setupSocket = (httpServer) => {
 		};
 		socket.on('message_delivered', statusHandler('delivered'));
 		socket.on('messages_read', statusHandler('read'));
+
+		socket.on('reactToMessage', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				if (!isReactionEmoji(payload.emoji)) return reply({ ok: false, error: 'Unknown reaction' });
+				const chat = await findChatFor(payload.chatId, me);
+				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				// The message must belong to this chat; the person comes from the socket, never from the client
+				const result = await setReaction({ chat, messageId: payload.messageId, userId: me, emoji: payload.emoji });
+				if (!result) return reply({ ok: false, error: 'Message not found' });
+				reply({ ok: true, ...result });
+			} catch (err) {
+				console.error('[socket] reactToMessage failed:', err.message);
+				reply({ ok: false, error: err.message === 'Unknown reaction' ? 'Unknown reaction' : 'Could not save the reaction' });
+			}
+		});
 
 		const typingHandler = (event) => async ({ chatId } = {}) => {
 			try {
