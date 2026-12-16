@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageStatus, Reaction, ReactionEmoji } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
+import { withMyReaction } from '~/utils/reactions';
 import { toast } from 'sonner';
 
 const SEND_TIMEOUT_MS = 10_000;
@@ -99,6 +100,15 @@ export const useConversation = (chatId: string) => {
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
 	});
 
+	/** Replaces a message's reactions with what the server just told us (or with my guess, for the instant update) */
+	const setReactions = useCallback((messageId: string, reactions: Reaction[]) => {
+		setMessages((prev) => prev.map((m) => (m._id === messageId ? { ...m, reactions } : m)));
+	}, []);
+
+	useSocketEvent<{ chatId: string; messageId: string; reactions: Reaction[] }>('reactionUpdated', (e) => {
+		if (e.chatId === chatId) setReactions(e.messageId, e.reactions);
+	});
+
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
 		if (e.chatId !== chatId || e.senderId === me) return;
 		setPartnerTyping(true);
@@ -174,6 +184,29 @@ export const useConversation = (chatId: string) => {
 		[setStatus, emitText]
 	);
 
+	/**
+	 * Adds, changes or removes my reaction to a message (one emoji per person per message).
+	 * It shows at once; the server's answer is the truth, and a failure puts the old reactions back.
+	 */
+	const react = useCallback(
+		(messageId: string, emoji: ReactionEmoji) => {
+			const previous = messagesRef.current.find((m) => m._id === messageId)?.reactions || [];
+			setReactions(messageId, withMyReaction(previous, me, emoji));
+			if (!socket) {
+				setReactions(messageId, previous);
+				return toast.error('You are offline, try again in a moment');
+			}
+			socket.timeout(SEND_TIMEOUT_MS).emit('reactToMessage', { chatId, messageId, emoji }, (err: Error | null, res?: { ok: boolean; error?: string; reactions?: Reaction[] }) => {
+				if (err || !res?.ok || !res.reactions) {
+					setReactions(messageId, previous);
+					return toast.error(res?.error || 'Could not save the reaction');
+				}
+				setReactions(messageId, res.reactions);
+			});
+		},
+		[socket, chatId, me, setReactions]
+	);
+
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
 	const lastTypingSent = useRef(0);
 	const stopTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -191,5 +224,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, react, notifyTyping };
 };

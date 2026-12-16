@@ -17,6 +17,14 @@ export interface Attachment {
 	size?: number;
 }
 
+export type ReactionEmoji = '👍' | '❤️' | '😂' | '😮' | '😢' | '🙏' | '🔥' | '🎉';
+
+export interface Reaction {
+	/** the person who reacted */
+	user: string;
+	emoji: ReactionEmoji;
+}
+
 export interface Message {
 	_id: string;
 	chat: string;
@@ -24,6 +32,8 @@ export interface Message {
 	sender: string;
 	content: string;
 	attachments?: Attachment[];
+	/** one entry per person, at most one emoji each */
+	reactions?: Reaction[];
 	type?: 'text';
 	status: MessageStatus;
 	createdAt: string;
